@@ -1,6 +1,6 @@
 import { META_MEDIA_HOSTS, secureUrl } from '../security';
 import { AppError, type Env, type ReelSource } from '../types';
-import { downloadSignal, type VideoDownloader } from '../video-downloader';
+import { downloadSignal, MEDIA_TRANSFER_TIMEOUT_MS, type VideoDownloader } from '../video-downloader';
 import { candidates, enabled, record, requestedReel, siteJson, siteText } from './shared';
 
 // Public website request encoding observed in CEx79byz.js on 2026-10-01.
@@ -32,6 +32,6 @@ export class VideoDropperDownloader implements VideoDownloader {
     if (typeof item.video !== 'string') throw new AppError('videodropper_no_video');
     // The observed response contains the original Meta CDN URL; try it first.
     const original = secureUrl(item.video, META_MEDIA_HOSTS).toString();
-    return candidates([original, 'https://dl.videodropper.app/?url=' + encodeURIComponent(original)], [...META_MEDIA_HOSTS, 'dl.videodropper.app'], this.name, env, signal);
+    return candidates([original, 'https://dl.videodropper.app/?url=' + encodeURIComponent(original)], [...META_MEDIA_HOSTS, 'dl.videodropper.app'], this.name, env, downloadSignal(parent, MEDIA_TRANSFER_TIMEOUT_MS));
   }
 }

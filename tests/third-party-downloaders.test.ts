@@ -88,6 +88,22 @@ it('validates FastDL website response and prefers its original video URL over it
   await expect(new FastDlDownloader().download(source, bindings)).rejects.toThrow('fastdl_wrong_reel');
 });
 
+it('chooses the higher resolution from the same verified FastDL Reel when dimensions are available', async () => {
+  const hd = 'https://scontent.cdninstagram.com/hd.mp4';
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    if (String(input).includes('api-wh.fastdl.app')) {
+      return Response.json([{ source_url: source.reelUrl, video_versions: [
+        { url: clip, width: 720, height: 1280 }, { url: hd, width: 1080, height: 1920 },
+      ] }]);
+    }
+    expect(String(input)).toBe(hd);
+    return video();
+  });
+  const result = await new FastDlDownloader().download(source, bindings);
+  await result.response.body?.cancel();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
 it('fails over network failures without retrying the same site or carrying headers to redirects', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     expect(init?.signal).toBeInstanceOf(AbortSignal);
@@ -114,7 +130,7 @@ it('rejects unsafe media and carousel/image responses before any external media 
 
 it('rejects missing lengths, oversized media, compressed media, bad signatures and unsafe CDN redirects', async () => {
   const fetcher = vi.spyOn(globalThis, 'fetch');
-  const cases: Record<string, string>[] = [{ 'Content-Type': 'video/mp4' }, { 'Content-Type': 'video/mp4', 'Content-Length': '26214401' }, { 'Content-Type': 'video/mp4', 'Content-Length': '24', 'Content-Encoding': 'gzip' }];
+  const cases: Record<string, string>[] = [{ 'Content-Type': 'video/mp4' }, { 'Content-Type': 'video/mp4', 'Content-Length': String(90 * 1024 ** 2 + 1) }, { 'Content-Type': 'video/mp4', 'Content-Length': '24', 'Content-Encoding': 'gzip' }];
   for (const headers of cases) {
     fetcher.mockResolvedValue(new Response(mp4, { headers }));
     await expect(videoAt(clip, ['cdninstagram.com'], 'test', bindings)).rejects.toThrow('video_size_or_type_invalid');

@@ -42,11 +42,11 @@ export function record(value: unknown): Record<string, unknown> {
 export function decodeHtml(value: string): string {
   return value.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x([a-f0-9]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16))).replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)));
 }
-export async function candidates(urls: string[], hosts: string[], provider: string, env: Env, signal: AbortSignal): Promise<DownloadedVideo> {
+export async function candidates(urls: string[], hosts: string[], provider: string, env: Env, signal: AbortSignal, limit = 2): Promise<DownloadedVideo> {
   let failure: unknown = new AppError('third_party_no_video');
   // Prefer native CDN candidates; a site's own observed proxy is allowed only
   // by that provider. Arbitrary advertised/download hosts remain rejected.
-  for (const url of [...new Set(urls)].slice(0, 2)) {
+  for (const url of [...new Set(urls)].slice(0, limit)) {
     try { secureUrl(url, hosts); return await videoAt(url, hosts, provider, env, signal); }
     catch (error) { failure = error; }
   }

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { withoutMentions } from '../src/caption';
 import { BufferClient } from '../src/buffer';
+import { TikTokPublicPageDownloader } from '../src/downloaders';
 import { enqueue, maintenance, processJob, retryRejectedDelivery, saveSetting, settings } from '../src/jobs';
 import { parseApiMessage } from '../src/instagram-api';
 import { pollInstagram } from '../src/instagram-polling';
@@ -314,6 +315,32 @@ describe('TikTok video links received through approved Instagram DMs', () => {
       .toMatchObject({ kind: 'tiktok', tiktokUrl: link });
     expect(parseApiMessage(shared, '111', ['222'], 0)[0]?.title).toBeUndefined();
     expect(parseApiMessage(shared, '999', ['222'], 0)).toEqual([]);
+  });
+
+  it.each([false, true])('prefers compatible HD and falls back when it exceeds 90 MiB (oversized=%s)', async oversized => {
+    const media = 'https://v16-webapp-prime.tiktok.com/video/';
+    const rendition = (name: string, width: number, height: number, bitrate: number) => ({
+      CodecType: 'h264', Bitrate: bitrate,
+      PlayAddr: { Width: width, Height: height, FileHash: 'd5d13faff133d4d3e7baf86a294f9a7e', UrlList: [media + name] },
+    });
+    const itemStruct = { id: '7361299999999999999', desc: 'Original', video: { bitrateInfo: [
+      rendition('720p.mp4', 720, 1280, 4_000_000),
+      rendition('1080p-smaller.mp4', 1080, 1920, 6_000_000),
+      rendition('1440p.mp4', 1440, 2560, 16_000_000),
+      rendition('1080p-best.mp4', 1080, 1920, 8_000_000),
+    ] } };
+    const data = { __DEFAULT_SCOPE__: { 'webapp.video-detail': { itemInfo: { itemStruct } } } };
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (String(input) === link) return new Response(`<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">${JSON.stringify(data)}</script>`);
+      const length = oversized && String(input) === media + '1080p-best.mp4' ? 90 * 1024 ** 2 + 1 : mp4.length;
+      return new Response(mp4, { headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(length) } });
+    });
+    const result = await new TikTokPublicPageDownloader().download({ ...source(), kind: 'tiktok', tiktokUrl: link }, bindings());
+    expect(result.caption).toBe('Original');
+    expect(new Uint8Array(await result.response.arrayBuffer())).toEqual(mp4);
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+      link, media + '1080p-best.mp4', ...(oversized ? [media + '1080p-smaller.mp4'] : []),
+    ]);
   });
 
   it.each(['apify', 'public page', 'substituted video'])('checks TikTok media from the %s before publishing', async provider => {

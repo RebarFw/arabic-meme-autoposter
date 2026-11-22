@@ -1,6 +1,6 @@
 import { META_MEDIA_HOSTS, reelUrl } from '../security';
 import { AppError, type Env, type ReelSource } from '../types';
-import { downloadSignal, type VideoDownloader } from '../video-downloader';
+import { downloadSignal, MEDIA_TRANSFER_TIMEOUT_MS, rankedVideoUrls, type VideoDownloader } from '../video-downloader';
 import { candidates, enabled, record, requestedReel, SiteResponseError, siteJson, siteText } from './shared';
 
 export class FastDlDownloader implements VideoDownloader {
@@ -23,8 +23,10 @@ export class FastDlDownloader implements VideoDownloader {
     const facts = { resultKeys: Object.keys(item).filter(k => ['success','status','code','data','result','video_versions','meta','message','source_url','error'].includes(k)), hasVideoVersions: Array.isArray(item.video_versions), codeMatchesReel: item.code === new URL(url).pathname.split('/')[2], sourceMatchesReel: typeof item.source_url === 'string' && reelUrl(item.source_url) === url };
     if (!Array.isArray(item.video_versions)) throw new SiteResponseError('fastdl_no_video', facts);
     if ((typeof item.code === 'string' && !facts.codeMatchesReel) || (typeof item.source_url === 'string' && !facts.sourceMatchesReel)) throw new SiteResponseError('fastdl_wrong_reel', facts);
-    const version = record(item.video_versions[0]);
-    const urls = [version.url, version.url_downloadable].filter((v): v is string => typeof v === 'string');
-    return candidates(urls, [...META_MEDIA_HOSTS, 'media.fastdl.app'], this.name, env, signal);
+    const urls = rankedVideoUrls(item.video_versions.map(record).map(({ url, url_downloadable, width, height, bitrate }) => ({
+      width, height, bitrate,
+      urls: [url, url_downloadable].filter((value): value is string => typeof value === 'string'),
+    })));
+    return candidates(urls, [...META_MEDIA_HOSTS, 'media.fastdl.app'], this.name, env, downloadSignal(parent, MEDIA_TRANSFER_TIMEOUT_MS), 4);
   }
 }

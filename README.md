@@ -27,6 +27,8 @@ GitHub Actions in `.github/workflows/check.yml` runs checks and a dry build; it 
 4. D1 records one delivery reservation per configured social network. Buffer receives an immediate automatic video post for each channel. Existing successful deliveries are preserved if another channel fails.
 5. The Worker reconciles each Buffer post until it is actually `sent`. After all configured deliveries are sent, it deletes the private R2 object and revokes the temporary media URL.
 
+The download cap is **90 MiB per video**. The TikTok web downloader ranks compatible H.264 variants by resolution and bitrate, preferring videos up to 1080p. The FastDL Instagram fallback also ranks variants when it receives dimensions or bitrate. Providers that expose a single video URL use that copy. The Worker streams the selected MP4 to R2 without resizing or re-encoding. It reserves storage before the write and pauses when Cloudflare usage leaves insufficient headroom.
+
 ## Rules future changes must preserve
 
 - **Authorization:** publishing remains closed unless both verified sender IDs are installed and distinct. A username, display name, or sender-provided text never substitutes for proof.

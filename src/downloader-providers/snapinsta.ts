@@ -1,6 +1,6 @@
 import { META_MEDIA_HOSTS } from '../security';
 import { AppError, type Env, type ReelSource } from '../types';
-import { downloadSignal, type VideoDownloader } from '../video-downloader';
+import { downloadSignal, MEDIA_TRANSFER_TIMEOUT_MS, type VideoDownloader } from '../video-downloader';
 import { candidates, decodeHtml, enabled, record, requestedReel, siteJson, siteText } from './shared';
 
 export class SnapInstaDownloader implements VideoDownloader {
@@ -27,6 +27,6 @@ export class SnapInstaDownloader implements VideoDownloader {
       const href = /href\s*=\s*["']([^"']+)["']/i.exec(anchor)?.[1];
       if (href) urls.push(decodeHtml(href));
     }
-    return candidates(urls, META_MEDIA_HOSTS, this.name, env, signal);
+    return candidates(urls, META_MEDIA_HOSTS, this.name, env, downloadSignal(parent, MEDIA_TRANSFER_TIMEOUT_MS));
   }
 }

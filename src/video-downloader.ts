@@ -1,6 +1,40 @@
 import { AppError, type Env, type ReelSource } from './types';
 import { safeFetch } from './security';
 
+export const MEDIA_TRANSFER_TIMEOUT_MS = 60_000;
+
+export function maxVideoBytes(env?: Env): number {
+  const configured = Number(env?.MAX_VIDEO_BYTES);
+  return Number.isSafeInteger(configured) && configured > 0 ? Math.min(configured, 100_000_000) : 26_214_400;
+}
+
+interface VideoVariant {
+  urls: string[];
+  width?: unknown;
+  height?: unknown;
+  bitrate?: unknown;
+}
+
+function positiveInteger(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+export function rankedVideoUrls(variants: VideoVariant[]): string[] {
+  const ranked = variants.filter(variant => variant.urls.length).map(({ urls, width, height, bitrate }) => {
+    const w = positiveInteger(width);
+    const h = positiveInteger(height);
+    const bitsPerSecond = positiveInteger(bitrate);
+    // Buffer may transcode above these thresholds. Keep those variants as fallbacks.
+    const needsTranscoding = Math.max(w, h) > 1920 || bitsPerSecond > 25_000_000;
+    return { urls, pixels: w * h, bitsPerSecond, needsTranscoding };
+  }).sort((a, b) => Number(a.needsTranscoding) - Number(b.needsTranscoding) || b.pixels - a.pixels || b.bitsPerSecond - a.bitsPerSecond);
+
+  // Give the best variant its primary URL and one mirror. Other variants get
+  // a chance before more mirrors consume the provider's request budget.
+  const firstChoices = ranked.flatMap(({ urls }, index) => urls.slice(0, index === 0 ? 2 : 1));
+  return [...new Set([...firstChoices, ...ranked.flatMap(({ urls }) => urls)])];
+}
+
 export interface DownloadedVideo { response: Response; provider: string; caption?: string; expectedMd5?: string[] }
 const signatureVerified = new WeakMap<Response, number>();
 export function hasVerifiedMp4Signature(response: Response): boolean { return signatureVerified.get(response) === Number(response.headers.get('content-length')); }
@@ -30,7 +64,7 @@ export async function videoAt(url: string, hosts: string[], provider: string, en
     await response.body?.cancel(); throw new AppError('download_not_mp4');
   }
   const length = Number(response.headers.get('content-length'));
-  const max = Math.min(Number(env?.MAX_VIDEO_BYTES) || 26_214_400, 100_000_000);
+  const max = maxVideoBytes(env);
   if (!Number.isSafeInteger(length) || length < 12 || length > max || response.headers.get('content-encoding') || !response.body) {
     await response.body?.cancel(); throw new AppError('video_size_or_type_invalid');
   }

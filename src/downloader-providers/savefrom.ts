@@ -1,6 +1,6 @@
 import { META_MEDIA_HOSTS, reelUrl } from '../security';
 import { AppError, type Env, type ReelSource } from '../types';
-import { downloadSignal, type VideoDownloader } from '../video-downloader';
+import { downloadSignal, MEDIA_TRANSFER_TIMEOUT_MS, type VideoDownloader } from '../video-downloader';
 import { candidates, enabled, record, requestedReel, siteJson, siteText } from './shared';
 
 // Extract only a strict JSON argument of a known result callback, never execute
@@ -41,6 +41,6 @@ export class SaveFromDownloader implements VideoDownloader {
     const urls = item.url.filter(v => v && typeof v === 'object').map(record)
       .filter(v => (v.type === 'mp4' || v.ext === 'mp4') && !(v.attr && record(v.attr).class === 'no-audio'))
       .map(v => v.url).filter((v): v is string => typeof v === 'string');
-    return candidates(urls, META_MEDIA_HOSTS, this.name, env, signal);
+    return candidates(urls, META_MEDIA_HOSTS, this.name, env, downloadSignal(parent, MEDIA_TRANSFER_TIMEOUT_MS));
   }
 }

@@ -2,7 +2,7 @@ import { AppError, DownloadDeferred, errorCode, log, type Env, type ReelSource }
 import { asyncApifyItems } from './apify-download';
 import { limitedBytes, META_MEDIA_HOSTS, reelUrl, safeFetch, secureUrl, tiktokVideoUrl } from './security';
 import { metaRequest } from './meta';
-import { downloadSignal, videoAt, type DownloadedVideo, type VideoDownloader } from './video-downloader';
+import { downloadSignal, MEDIA_TRANSFER_TIMEOUT_MS, rankedVideoUrls, videoAt, type DownloadedVideo, type VideoDownloader } from './video-downloader';
 import { VideoDropperDownloader } from './downloader-providers/videodropper';
 import { FastDlDownloader } from './downloader-providers/fastdl';
 import { SaveFromDownloader } from './downloader-providers/savefrom';
@@ -22,7 +22,7 @@ export class MetaAttachmentDownloader implements VideoDownloader {
   readonly name = 'meta-attachment';
   supports(source: ReelSource): boolean { return !!source.attachmentUrl && ['reel','video'].includes(source.kind); }
   async download(source: ReelSource, env?: Env, signal?: AbortSignal): Promise<DownloadedVideo> {
-    return videoAt(source.attachmentUrl!, META_MEDIA_HOSTS, this.name, env, downloadSignal(signal, 25_000));
+    return videoAt(source.attachmentUrl!, META_MEDIA_HOSTS, this.name, env, downloadSignal(signal, MEDIA_TRANSFER_TIMEOUT_MS));
   }
 }
 
@@ -34,7 +34,7 @@ export class MetaGraphDownloader implements VideoDownloader {
     const media = await metaRequest<{ media_type?: string; media_product_type?: string; media_url?: string; permalink?: string; caption?: string }>(env,
       `${encodeURIComponent(source.mediaId!)}?fields=media_type,media_product_type,media_url,permalink,caption`, { signal });
     if (media.media_type !== 'VIDEO' || (media.media_product_type !== 'REELS' && !reelUrl(media.permalink)) || !media.media_url) throw new AppError('meta_media_not_reel');
-    return { ...await videoAt(media.media_url, META_MEDIA_HOSTS, this.name, env, signal), caption: typeof media.caption === 'string' ? media.caption : undefined };
+    return { ...await videoAt(media.media_url, META_MEDIA_HOSTS, this.name, env, downloadSignal(parent, MEDIA_TRANSFER_TIMEOUT_MS)), caption: typeof media.caption === 'string' ? media.caption : undefined };
   }
 }
 
@@ -86,7 +86,7 @@ export class ApiVideoDownloader implements VideoDownloader {
     try { data = JSON.parse(new TextDecoder().decode(await limitedBytes(response.body, 64_000))); } catch { throw new AppError('downloader_api_invalid_response'); }
     if (!data.videoUrl || (!['reel', 'tiktok'].includes(source.kind) && data.isReel !== true)) throw new AppError('downloader_api_not_reel');
     const hosts = [...META_MEDIA_HOSTS, ...(env.DOWNLOADER_MEDIA_HOSTS?.split(',').map(h => h.trim()).filter(h => /^[a-z0-9.-]+$/.test(h)) ?? [])];
-    return { ...await videoAt(data.videoUrl, hosts, this.name, env, signal), caption: typeof data.caption === 'string' ? data.caption : undefined };
+    return { ...await videoAt(data.videoUrl, hosts, this.name, env, downloadSignal(parent, MEDIA_TRANSFER_TIMEOUT_MS)), caption: typeof data.caption === 'string' ? data.caption : undefined };
   }
 }
 
@@ -128,7 +128,7 @@ export class ApifyVideoDownloader implements VideoDownloader {
     if (item && typeof item === 'object' && item.error === 'restricted_page') throw new AppError('instagram_media_restricted');
     if (!item || typeof item !== 'object' || item.shortCode !== new URL(url).pathname.split('/')[2] || item.type !== 'Video' || item.productType !== 'clips' || typeof item.videoUrl !== 'string') throw new AppError('apify_result_not_requested_reel');
     // The key is sent only to Apify; media downloads never inherit its headers.
-    return { ...await videoAt(item.videoUrl, META_MEDIA_HOSTS, this.name, env, signal), caption: typeof item.caption === 'string' ? item.caption : undefined };
+    return { ...await videoAt(item.videoUrl, META_MEDIA_HOSTS, this.name, env, downloadSignal(signal, MEDIA_TRANSFER_TIMEOUT_MS)), caption: typeof item.caption === 'string' ? item.caption : undefined };
   }
 }
 
@@ -142,7 +142,7 @@ interface TikTokPageData {
     id?: unknown;
     desc?: unknown;
     privateItem?: boolean;
-    video?: { bitrateInfo?: { CodecType?: string; PlayAddr?: { UrlList?: unknown[]; FileHash?: unknown } }[] };
+    video?: { bitrateInfo?: { CodecType?: string; Bitrate?: unknown; PlayAddr?: { UrlList?: unknown[]; FileHash?: unknown; Width?: unknown; Height?: unknown } }[] };
   } } } };
 }
 
@@ -175,15 +175,20 @@ export class TikTokPublicPageDownloader implements VideoDownloader {
     if (!hashes.length) throw new AppError('tiktok_page_checksum_missing');
     const headers = { 'User-Agent': PUBLIC_PAGE_HEADERS['User-Agent'], Referer: canonical, Origin: 'https://www.tiktok.com', Accept: 'video/mp4,video/*;q=0.9,*/*;q=0.1' };
     const caption = typeof item.desc === 'string' ? item.desc : undefined;
-    const candidates = h264.flatMap(rendition => Array.isArray(rendition.PlayAddr?.UrlList) ? rendition.PlayAddr.UrlList : []);
+    const candidates = rankedVideoUrls(h264.map(({ PlayAddr, Bitrate }) => ({
+      width: PlayAddr?.Width,
+      height: PlayAddr?.Height,
+      bitrate: Bitrate,
+      urls: Array.isArray(PlayAddr?.UrlList) ? PlayAddr.UrlList.filter((url): url is string => typeof url === 'string') : [],
+    })));
+    const transferSignal = downloadSignal(parent, MEDIA_TRANSFER_TIMEOUT_MS);
     let failure: AppError | undefined;
-    for (const candidate of [...new Set(candidates.slice(0, 4))]) {
-      if (typeof candidate !== 'string') continue;
+    for (const candidate of candidates.slice(0, 4)) {
       let media: URL;
       try { media = secureUrl(candidate, TIKTOK_PAGE_MEDIA_HOSTS); }
       catch { continue; }
       try {
-        return { ...await videoAt(media.href, TIKTOK_PAGE_MEDIA_HOSTS, this.name, env, signal, headers), caption, expectedMd5: hashes };
+        return { ...await videoAt(media.href, TIKTOK_PAGE_MEDIA_HOSTS, this.name, env, transferSignal, headers), caption, expectedMd5: hashes };
       } catch (error) {
         if (error instanceof AppError && !failure?.retryable) failure = error;
       }
@@ -197,7 +202,7 @@ export class TikTokPublicPageDownloader implements VideoDownloader {
       const prefix = `/v2/key-value-stores/${storageId}/records/`;
       const record = videoUrl.pathname.slice(prefix.length);
       if (videoUrl.hostname !== 'api.apify.com' || !videoUrl.pathname.startsWith(prefix) || !/^[\w.-]+\.mp4$/i.test(record) || !record.endsWith(`-${expected}.mp4`) || !videoUrl.searchParams.has('signature')) throw new AppError('apify_tiktok_video_mismatch');
-      return { ...await videoAt(videoUrl.href, ['api.apify.com'], 'apify-tiktok-video', env, downloadSignal(parent, 30_000)), caption, expectedMd5: hashes };
+      return { ...await videoAt(videoUrl.href, ['api.apify.com'], 'apify-tiktok-video', env, downloadSignal(parent, MEDIA_TRANSFER_TIMEOUT_MS)), caption, expectedMd5: hashes };
     }
     throw failure ?? new AppError('tiktok_page_media_unavailable');
   }

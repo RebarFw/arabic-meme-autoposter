@@ -1,5 +1,6 @@
 import { limitedBytes } from './security';
 import { AppError, errorCode, type Env } from './types';
+import { maxVideoBytes } from './video-downloader';
 
 export const CF_STOP = { workers: 90_000, rowsRead: 4_500_000, rowsWritten: 90_000, d1Bytes: 4_500_000_000, databaseBytes: 450_000_000, r2A: 900_000, r2B: 9_000_000, r2Bytes: 9_000_000_000 };
 const DAY = 86400_000;
@@ -133,18 +134,19 @@ export async function cloudflareCapacity(env: Env) {
     .bind(date(Date.now() - 31 * DAY), data.day).first<Daily & { a: number; b: number; reserved_bytes: number }>();
   if (!daily) throw new AppError('cloudflare_usage_schema_missing');
   const r2 = { a: daily.a, b: daily.b }, reservedBytes = daily.reserved_bytes;
+  const mediaMaxBytes = maxVideoBytes(env);
   // Room for work already in flight; these are projections, not a claim of an
   // exact billing meter. R2 calls additionally require atomic reservations.
   let code = daily.blocked ? daily.stop_code : daily.workers + 10 >= CF_STOP.workers ? 'cloudflare_workers_daily_pause' :
     daily.rows_read + 1000 >= CF_STOP.rowsRead ? 'cloudflare_d1_reads_daily_pause' : daily.rows_written + 100 >= CF_STOP.rowsWritten ? 'cloudflare_d1_writes_daily_pause' :
     data.d1Bytes + 1_000_000 >= CF_STOP.d1Bytes || data.databaseBytes + 1_000_000 >= CF_STOP.databaseBytes ? 'cloudflare_d1_storage_pause' :
     r2.a + 10 >= CF_STOP.r2A ? 'cloudflare_r2_class_a_pause' : r2.b + 20 >= CF_STOP.r2B ? 'cloudflare_r2_class_b_pause' :
-    data.r2Bytes + reservedBytes + Math.min(Number(env.MAX_VIDEO_BYTES) || 26_214_400, 100_000_000) >= CF_STOP.r2Bytes ? 'cloudflare_r2_storage_pause' : null;
+    data.r2Bytes + reservedBytes + mediaMaxBytes >= CF_STOP.r2Bytes ? 'cloudflare_r2_storage_pause' : null;
   if (code?.includes('_daily_pause') && !daily.blocked) {
     await env.DB.prepare('UPDATE cloudflare_usage_daily SET blocked=1,stop_code=? WHERE day=?').bind(code, data.day).run();
   }
   if (daily.blocked) code = daily.stop_code;
-  return { enabled: true, allowed: !code, code, targetPercent: 90, measuredAt: new Date(data.checkedAt).toISOString(), meter: 'analytics_estimate_with_local_r2_reservations', limits: CF_STOP,
+  return { enabled: true, allowed: !code, code, targetPercent: 90, mediaMaxBytes, measuredAt: new Date(data.checkedAt).toISOString(), meter: 'analytics_estimate_with_local_r2_reservations', limits: CF_STOP,
     storageBasis: data.storageBasis === 'operator_verified_empty_account' ? data.storageBasis : 'account_analytics',
     usage: { workers: daily.workers, rowsRead: daily.rows_read, rowsWritten: daily.rows_written, d1Bytes: data.d1Bytes, databaseBytes: data.databaseBytes, r2A: r2.a, r2B: r2.b, r2PeakBytes: data.r2Bytes, reservedMediaBytes: reservedBytes }, dailyResetAt: new Date(Date.parse(data.day) + DAY).toISOString(), r2WindowDays: 31 };
 }

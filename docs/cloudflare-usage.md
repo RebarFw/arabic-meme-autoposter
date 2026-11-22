@@ -13,7 +13,7 @@ The deployed guard targets **90%** of the published Workers Free, D1 Free and R2
 | R2 Standard Class B operations | 10,000,000 per month | 9,000,000 over the previous 31 days |
 | R2 Standard storage | 10 GB-month | Conservative 9.0 GB instantaneous/peak cap |
 
-The app reserves extra room before starting work: ten requests, 1,000 D1 reads, 100 D1 writes, 1 MB database growth, ten Class A operations, twenty Class B operations and one maximum-size video. Consequently it can pause slightly before the numerical boundary. CPU/memory and other runtime restrictions remain Cloudflare's native Free-plan limits; this guard is not a meter for every Cloudflare product.
+Before starting work, the app leaves room for ten requests, 1,000 D1 reads, 100 D1 writes, 1 MB database growth, ten Class A operations, twenty Class B operations and one maximum-size video (currently 90 MiB). Consequently it can pause slightly before the numerical boundary. CPU and memory remain subject to Cloudflare's native Free-plan limits.
 
 ## Measurements and reservations
 
@@ -46,7 +46,7 @@ npm run cloudflare:probe
 npm run cloudflare:usage
 ```
 
-`cloudflare:validate` checks the real reader and guarded capacity even before the main switch is enabled. A token rotation may take up to the one-minute cache interval to be tested. `cloudflare:usage` reports the switch, fixed pause code, safe numeric counters, thresholds and daily reset time. Both routes require `ADMIN_TOKEN`.
+`cloudflare:validate` checks the real reader and guarded capacity even before the main switch is enabled. A token rotation may take up to the one-minute cache interval to be tested. `cloudflare:usage` reports the switch, fixed pause code, counters, thresholds, daily reset time and the configured media cap in `mediaMaxBytes`. Both routes require `ADMIN_TOKEN`.
 
 `cloudflare:probe` is an explicit authenticated test, not scheduled monitoring. It exercises the actual guarded upload stream with a 24-byte MP4 header, verifies HEAD/GET, physically deletes it and confirms deletion. It uses one Class A and three Class B attempts, creates no jobs or posts, publishes no media URL and accepts no arbitrary caller-supplied content. Do not use it as a repeated health check.
 

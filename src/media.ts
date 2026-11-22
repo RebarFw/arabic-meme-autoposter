@@ -1,10 +1,10 @@
 import { AppError, type Env, type Job } from './types';
 import { constantTimeEqual } from './security';
 import { reserveCloudflareMedia } from './cloudflare-usage';
-import { hasVerifiedMp4Signature, videoStreamError } from './video-downloader';
+import { hasVerifiedMp4Signature, maxVideoBytes, videoStreamError } from './video-downloader';
 
 export async function storeVideo(env: Env, response: Response, key: string, expiresAt: number, expectedMd5?: string[]): Promise<number> {
-  const max = Math.min(Number(env.MAX_VIDEO_BYTES) || 26_214_400, 100_000_000);
+  const max = maxVideoBytes(env);
   const length = Number(response.headers.get('content-length'));
   if (!Number.isSafeInteger(length) || length < 12 || length > max || !response.body || response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'video/mp4' || response.headers.get('content-encoding')) {
     await response.body?.cancel(); throw new AppError('video_size_or_type_invalid');

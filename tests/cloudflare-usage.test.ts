@@ -7,6 +7,7 @@ import worker from '../src/index';
 import type { Env } from '../src/types';
 import { probeCloudflareGuard } from '../src/cloudflare-probe';
 import { storeVideo } from '../src/media';
+import { videoAt } from '../src/video-downloader';
 
 const bindings: Env = { ...env, CLOUDFLARE_USAGE_GUARD: 'true', CLOUDFLARE_USAGE_TOKEN: 'fake-cloudflare-read-only-token' };
 const video = new Uint8Array([0,0,0,24,102,116,121,112,105,115,111,109,0,0,0,0,105,115,111,109,109,112,52,50]);
@@ -135,6 +136,46 @@ it('reserves storage concurrently, forces Standard, and permits cleanup after a 
   expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM cloudflare_media_reservations').first('n')).toBe(0);
   expect(await env.DB.prepare('SELECT own_a FROM cloudflare_r2_daily').first('own_a')).toBe(1);
   await expect(guarded.MEDIA.put('unreserved', video)).rejects.toThrow('cloudflare_media_not_reserved');
+});
+
+it('streams and reserves a 90 MiB video while it fits under the storage cutoff', async () => {
+  const bytes = 90 * 1024 ** 2;
+  const fetcher = mockUsage({ bytes: CF_STOP.r2Bytes - bytes - 1 });
+  const usageFetch = fetcher.getMockImplementation()!;
+  const url = 'https://scontent.cdninstagram.com/large-test.mp4';
+  fetcher.mockImplementation(async (input, init) => {
+    if (String(input) !== url) return usageFetch(input, init);
+    const chunk = new Uint8Array(256 * 1024);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({ pull(controller) {
+      if (sent === 0) chunk.set(video);
+      const next = chunk.subarray(0, Math.min(chunk.length, bytes - sent));
+      controller.enqueue(next);
+      sent += next.length;
+      if (sent === bytes) controller.close();
+    } });
+    return new Response(body, { headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(bytes) } });
+  });
+  const guarded = withCloudflareR2Guard(bindings);
+  expect(await cloudflareCapacity(guarded)).toMatchObject({ allowed: true, targetPercent: 90, mediaMaxBytes: bytes });
+  const downloaded = await videoAt(url, ['cdninstagram.com'], 'test', guarded);
+  try {
+    expect(await storeVideo(guarded, downloaded.response, key, Date.now() + 60_000)).toBe(bytes);
+    expect((await env.MEDIA.head(key))?.size).toBe(bytes);
+    expect(await cloudflareCapacity(guarded)).toMatchObject({ allowed: false, code: 'cloudflare_r2_storage_pause', usage: { reservedMediaBytes: bytes } });
+  } finally { await guarded.MEDIA.delete(key); }
+}, 30_000);
+
+it('pauses before writing a 90 MiB video when an in-flight reservation uses its headroom', async () => {
+  const bytes = 90 * 1024 ** 2;
+  mockUsage({ bytes: CF_STOP.r2Bytes - bytes - 1 });
+  const guarded = withCloudflareR2Guard(bindings);
+  expect(await cloudflareCapacity(guarded)).toMatchObject({ allowed: true, mediaMaxBytes: bytes });
+  await reserveCloudflareMedia(guarded, key + '.other', 1, Date.now() + 60_000);
+  const response = new Response(video, { headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(bytes) } });
+  await expect(storeVideo(guarded, response, key, Date.now() + 60_000)).rejects.toThrow('cloudflare_r2_storage_pause');
+  expect(await env.DB.prepare('SELECT own_a FROM cloudflare_r2_daily').first('own_a')).toBe(0);
+  expect(await env.MEDIA.head(key)).toBeNull();
 });
 
 it('does not ingest or alter publishing jobs during a pause, keeps health working, and protects the usage endpoint', async () => {
